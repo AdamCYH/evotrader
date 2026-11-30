@@ -321,3 +321,63 @@ async def test_the_harness_limit_notice_is_not_an_answer(monkeypatch, is_error) 
     )
     assert result.ok is False
     assert result.quota.status is QuotaStatus.EXHAUSTED
+
+
+# ── Which model ran ────────────────────────────────────────────────
+# Settings name an alias ("opus"); the harness resolves it, and an outdated
+# harness quietly runs an older model. The run says which model answered.
+
+
+async def test_the_run_names_the_models_that_answered(monkeypatch) -> None:
+    import claude_agent_sdk as sdk
+
+    from evotrader.agents.cli import AgentRequest, BillingMode
+    from evotrader.agents.cli.claude_code import ClaudeCodeBackend
+
+    async def fake_query(prompt, options):
+        for model in ("claude-opus-5-5", "claude-haiku-5-5", "claude-opus-5-5"):
+            yield sdk.AssistantMessage(content=[sdk.TextBlock(text="step")], model=model)
+        yield sdk.ResultMessage(
+            subtype="success",
+            duration_ms=10,
+            duration_api_ms=0,
+            is_error=False,
+            num_turns=3,
+            session_id="s1",
+            result="HOLD",
+        )
+
+    monkeypatch.setattr(sdk, "query", fake_query)
+    result = await ClaudeCodeBackend()._run_once(
+        AgentRequest(system_prompt="s", prompt="p"), BillingMode.SUBSCRIPTION
+    )
+    assert result.ok
+    assert result.models == ("claude-opus-5-5", "claude-haiku-5-5"), "each once, first use first"
+
+
+def test_a_result_names_no_model_by_default() -> None:
+    assert AgentResult(ok=True).models == ()
+
+
+async def test_the_completion_line_names_the_model(caplog) -> None:
+    from evotrader.agents.cli import BillingMode
+
+    answered = AgentResult(
+        ok=True,
+        text="HOLD 20 XYZ: no order.",
+        turns=2,
+        billing_used=BillingMode.SUBSCRIPTION,
+        models=("claude-opus-5-5",),
+    )
+    with caplog.at_level("INFO", logger="evotrader.agents.cli_agent"):
+        await _cycle(_hosted(_Backend(answered)))
+    lines = [r.getMessage() for r in caplog.records if "hosted run complete" in r.getMessage()]
+    assert lines and "model=claude-opus-5-5 " in lines[0], lines
+
+
+async def test_an_unreported_model_reads_as_unknown(caplog) -> None:
+    answered = AgentResult(ok=True, text="HOLD 20 XYZ: no order.")
+    with caplog.at_level("INFO", logger="evotrader.agents.cli_agent"):
+        await _cycle(_hosted(_Backend(answered)))
+    lines = [r.getMessage() for r in caplog.records if "hosted run complete" in r.getMessage()]
+    assert lines and "model=? " in lines[0], lines

@@ -301,6 +301,12 @@ class AgentResult:
     subprocess was given. Recorded so "are we really on the subscription?" is a
     question the system can answer, not one that needs a database dig."""
 
+    models: tuple[str, ...] = ()
+    """The model ids the run actually used, in order of first use, read from the
+    harness's own messages. Settings may name an alias (``opus``, ``fable``); the
+    harness resolves it, so an outdated harness quietly runs an older model.
+    This is the only record of what ran."""
+
     auth_failed: bool = False
     """True when the run failed specifically because the chosen credential was
     absent or rejected. Distinct from a quota wall: the fix is to authenticate,

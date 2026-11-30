@@ -520,8 +520,9 @@ class CliBackedAgent(BaseAgent):
 
         if result.ok and result.text:
             logger.info(
-                "%s: hosted run complete — turns=%s billing=%s notional_cost=%s",
+                "%s: hosted run complete — model=%s turns=%s billing=%s notional_cost=%s",
                 self.name,
+                ",".join(result.models) or "?",
                 result.turns,
                 result.billing_used.value if result.billing_used else "?",
                 f"${result.cost_usd:.4f}" if result.cost_usd is not None else "n/a",

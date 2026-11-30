@@ -400,6 +400,13 @@ class ClaudeCodeEvolutionService:
                 meta={"claude_session_id": claude_session},
             )
 
+        if kind == "AssistantMessage":
+            # Which model the alias resolved to (see AgentResult.models).
+            model = getattr(message, "model", None)
+            models = usage_summary.setdefault("models", [])
+            if model and model not in models:
+                models.append(model)
+
         if kind == "ResultMessage":
             usage = getattr(message, "usage", None)
             if usage:
@@ -737,6 +744,8 @@ def _as_dict(obj: Any) -> dict:
 
 def _format_usage(summary: dict[str, Any]) -> str:
     parts = []
+    if summary.get("models"):
+        parts.append(f"model={','.join(summary['models'])}")
     usage = summary.get("usage") or {}
     if isinstance(usage, dict):
         for key in (

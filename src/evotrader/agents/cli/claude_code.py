@@ -470,6 +470,7 @@ class ClaudeCodeBackend(CliAgentBackend):
 
         options = self._options(request, billing)
         texts: list[str] = []
+        models: list[str] = []
         quota = QuotaState()
         result_msg: Any = None
 
@@ -503,6 +504,9 @@ class ClaudeCodeBackend(CliAgentBackend):
                         )
                     )
                 elif isinstance(message, AssistantMessage):
+                    model = getattr(message, "model", None)
+                    if model and model not in models:
+                        models.append(model)
                     for block in message.content:
                         if isinstance(block, TextBlock):
                             texts.append(block.text)
@@ -535,6 +539,7 @@ class ClaudeCodeBackend(CliAgentBackend):
                 quota=quota,
                 error=str(exc),
                 billing_used=billing,
+                models=tuple(models),
                 auth_failed=_looks_like_auth_failure(exc, *texts),
             )
 
@@ -545,6 +550,7 @@ class ClaudeCodeBackend(CliAgentBackend):
                 quota=quota,
                 error="the harness produced no result message",
                 billing_used=billing,
+                models=tuple(models),
             )
 
         if result_msg.is_error and (inferred := _quota_from_error(result_msg)):
@@ -573,5 +579,6 @@ class ClaudeCodeBackend(CliAgentBackend):
             error=error,
             stop_reason=getattr(result_msg, "terminal_reason", None) or result_msg.stop_reason,
             billing_used=billing,
+            models=tuple(models),
             auth_failed=auth_failed,
         )

@@ -854,3 +854,34 @@ class TestClaudeCliResolution:
         joined = " ".join(str(p) for p in _candidate_cli_paths())
         for expected in (".nvm", ".claude", ".local", "homebrew", "/usr/local"):
             assert expected in joined, f"{expected} not covered"
+
+
+# ── Which model ran ────────────────────────────────────────────────
+# The settings say "fable"; the harness decides which Fable that is.
+
+
+class ModelMessage(AssistantMessage):
+    def __init__(self, content: list, model: str | None) -> None:
+        super().__init__(content)
+        self.model = model
+
+
+ModelMessage.__name__ = "AssistantMessage"
+
+
+@pytest.mark.asyncio
+async def test_the_run_remembers_which_model_answered(service):
+    svc, log = service
+    summary: dict = {}
+    for model in ("claude-fable-5-2", None, "claude-fable-5-2"):
+        await svc._handle_message("s1", ModelMessage([TextBlock("step")], model), summary)
+    assert summary["models"] == ["claude-fable-5-2"]
+    assert any(e["content"] == "step" for e in log.events), "the text is still recorded"
+
+
+def test_the_finished_line_names_the_model():
+    text = _format_usage(
+        {"models": ["claude-fable-5-2"], "usage": {"input_tokens": 10}, "billing": "subscription"}
+    )
+    assert text.startswith("model=claude-fable-5-2 ")
+    assert "model=" not in _format_usage({"usage": {"input_tokens": 10}})

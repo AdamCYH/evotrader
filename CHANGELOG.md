@@ -532,6 +532,22 @@ folder layout; each entry says what you need to do.
 
 ### Fixed
 
+- **The hosted agents ran older Claude models than their settings implied.**
+  The strategy and evolution agents run through `claude-agent-sdk`, which
+  starts the Claude Code bundled inside it, not the `claude` you installed, and
+  that copy decides what a model alias means. With 0.2.152, `model: "opus"`
+  ran Claude Opus 5 and `model: "fable"` Claude Fable 5.1, after Opus 5.5 and
+  Fable 5.2 had been released. The SDK is now 0.2.189 (Claude Code 2.1.332), so
+  the same settings run Opus 5.5 and Fable 5.2. Each run's completion line now
+  names the model that answered (`strategy: hosted run complete —
+  model=claude-opus-5-5 …`, `Claude Code evolution finished: model=… …`), so an
+  outdated harness shows in the log. **What to do:** `uv sync --all-extras`
+  (or `uv pip install -U claude-agent-sdk`). The new Claude Code's default
+  effort is `medium` for Opus 5.5 and Fable 5.2, where it was `high` for Opus 5
+  and Fable 5.1: to keep the depth you had, set `effort: "high"` on each
+  `cli_runtimes` entry. To hold a specific model, give its full id
+  (`claude-opus-5-5`) instead of the alias.
+
 - **A sale is never recorded as a purchase.** `record_trade` remapped a SELL
   or TRIM to an exit but trusted a literal `action: OPEN`, so a resting
   take-profit the executor recorded as OPEN LONG became a lot the account
