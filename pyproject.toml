@@ -68,7 +68,10 @@ dependencies = [
 # Also requires the `claude` CLI itself: npm install -g @anthropic-ai/claude-code
 # See docs/claude_code_evolution.md
 claude-code = [
-    "claude-agent-sdk>=0.1.0",
+    # The SDK runs the Claude Code bundled inside it, and that copy decides what
+    # a model alias in the settings ("opus", "fable") means. 0.2.189 bundles
+    # Claude Code 2.1.332: "opus" is Claude Opus 5.5 and "fable" Claude Fable 5.2.
+    "claude-agent-sdk>=0.2.189",
 ]
 dev = [
     "pytest>=8.0",
