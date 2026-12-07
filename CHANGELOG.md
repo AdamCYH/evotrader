@@ -565,6 +565,19 @@ folder layout; each entry says what you need to do.
 
 ### Fixed
 
+- **An equity sell sent without its symbol no longer bounces off the
+  broker.** The broker's order tool requires `symbol`, and the executor now
+  and then leaves it out, in the record so far always on a sell. The broker's
+  schema check then answered `missing properties: symbol`, the order was sent
+  again, and a protective stop or take-profit waited for the second attempt.
+  The pre-order gate now reads the symbol first. A sell with no symbol while
+  the journal holds shares of exactly one ticker is completed with that
+  ticker (the agents sell only what they hold, so it has one reading); so is
+  an order that named it as `ticker`. The broker's response then carries
+  `gate_note`, and the log a `[RISK GATE]` warning, so the record shows the
+  order that was sent. Any other order without a symbol is refused before it
+  reaches the broker (`ORDER_WITHOUT_SYMBOL`, retryable, with the fix). A buy
+  is never completed: it is new risk, and is not guessed.
 - **The positions report measured the account's limits on a day-old account
   value.** `get_open_positions` shows `account_rails` every cycle, and the
   agents size on its room to the drawdown halt. The block was measured on the

@@ -1127,6 +1127,8 @@ def create_execution_agent(
     # Populated by after_tool_callback (review_option_order responses),
     # checked by before_tool_callback (place_option_order calls).
     _reviewed_option_ids: set[str] = set()
+    # Symbols the gate filled in, by the tool call's id, for the response note.
+    _completed_symbols: dict[str, str] = {}
 
     # The agentic account's number, read once and handed to the executor: it
     # once called the broker with an account number it made up.
@@ -1212,6 +1214,26 @@ def create_execution_agent(
             matched = True
             total += float(row.get("remaining_quantity") or row.get("quantity") or 0.0)
         return total if matched else None
+
+    async def _held_share_tickers() -> list[str]:
+        """Tickers the journal holds shares of (options excluded); empty if unknown."""
+        from evotrader.agents import tools as _tools_mod
+
+        journal = getattr(_tools_mod, "_journal", None)
+        if journal is None:
+            return []
+        try:
+            rows = await journal.get_open_trades()
+        except Exception:
+            logger.warning("[RISK GATE] held tickers could not be read", exc_info=True)
+            return []
+        return sorted(
+            {
+                str(row.get("ticker") or "").upper()
+                for row in rows or []
+                if not row.get("option_id") and row.get("ticker")
+            }
+        )
 
     async def _resolve_held_quantity(order_args: dict) -> float | None:
         """Units of the order's instrument currently held, or None if unknown.
@@ -1312,6 +1334,36 @@ def create_execution_agent(
                 ],
             }
         if tool.name in _GATED_TOOLS:
+            # ── An equity order names its symbol ─────────────────────────
+            # First, so every check below reads a complete order. A sell with
+            # no symbol while one ticker's shares are held is completed; any
+            # other order without one is refused with the fix, instead of
+            # reaching the broker's schema check (callbacks/order_symbol.py).
+            if tool.name == "place_equity_order":
+                from evotrader.callbacks.order_symbol import resolve_missing_symbol
+
+                outcome = resolve_missing_symbol(args, await _held_share_tickers())
+                if outcome.symbol:
+                    args["symbol"] = outcome.symbol
+                    args.pop("ticker", None)
+                    note = f"symbol completed as {outcome.symbol}: {outcome.why}"
+                    logger.warning(
+                        "[RISK GATE] place_equity_order arrived without a symbol; %s", note
+                    )
+                    call_id = getattr(tool_context, "function_call_id", None)
+                    if isinstance(call_id, str):
+                        _completed_symbols[call_id] = note
+                elif outcome.refusal:
+                    logger.error("[RISK GATE] BLOCKED place_equity_order: %s", outcome.refusal)
+                    return {
+                        "allowed": False,
+                        "action": "ORDER_WITHOUT_SYMBOL",
+                        "violations": [outcome.refusal],
+                        "retryable": True,
+                        "error_class": "POLICY",
+                        "fix": outcome.refusal,
+                    }
+
             # ── The agents trade in the agentic account only ─────────────
             given = str(args.get("account_number") or "")
             if given and not config.settings.dry_run.enabled:
@@ -1539,6 +1591,14 @@ def create_execution_agent(
                 is_reserved_shares_refusal,
                 reserving_orders,
             )
+
+            # The gate filled in a symbol the call left out: say so beside the
+            # broker's answer, so the record shows the order that was sent.
+            completed = _completed_symbols.pop(
+                getattr(tool_context, "function_call_id", None), None
+            )
+            if completed and isinstance(tool_response, dict):
+                tool_response = {**tool_response, "gate_note": completed}
 
             if is_reserved_shares_refusal(args, tool_response):
                 from evotrader.agents import tools as _tools_mod
