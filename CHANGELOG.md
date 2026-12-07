@@ -365,6 +365,21 @@ folder layout; each entry says what you need to do.
 
 ### Added — off unless an algorithm version sets them
 
+- **`composite.regime_volatility_normalised_by_close`.** The regime's first
+  step asks whether volatility is high for the instrument by ranking the
+  current ATR among its last 60 values. The ATR is in price units, so it
+  follows the price. On an instrument that has fallen a long way the ATR fell
+  with it while the daily range as a share of price grew: the rank read low
+  through its most volatile weeks and the step could not fire. On a rising
+  instrument the same ranking fires on the rise alone. With this set to
+  `true` the step ranks ATR divided by the close, and the regime's reasoning
+  names the basis (`High vol (ATR 6.2% of price, 88%pctile) …`). Off by
+  default: unset, every reading is unchanged. The backtest reads the setting
+  from each version's config and builds that version's regimes the same way,
+  so a comparison of a version with it and one without is like for like.
+  Before switching it on, compare the regime over your instrument's recent
+  sessions under both bases; where a trend is present both give the same
+  regime and only the reasoning and, on some days, the confidence differ.
 - **Three `swing_failure_reversal` gates for a capitulation day.** On a day
   that gaps down and flushes, the channel stayed silent through the rebound
   for reasons of its gates, not the market. All three are off by default;

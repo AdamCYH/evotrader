@@ -30,6 +30,18 @@ bar's true range grows through the session, so the forming bar first drags
 the 14-day ATR down and then lets it back up, and one tape read range_bound
 at 09:30 and trending at 10:30 with every channel's read unchanged. The
 backtest classifies on completed bars throughout.
+
+Volatility in price units or as a share of price
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Step 1 asks whether volatility is high for this instrument by ranking the
+current ATR among its last 60 values. The ATR is in price units, so it follows
+the price: on an instrument that has fallen a long way the ATR fell with it
+while its daily range as a share of price grew, the rank read LOW through the
+most volatile weeks it had, and step 1 could not fire. On a rising instrument
+the same ranking fires because the price grew.
+``volatility_normalised_by_close`` (an algorithm version opts in) ranks the
+ATR divided by the close instead: the same question, asked of the range as a
+share of price.
 """
 
 from __future__ import annotations
@@ -194,6 +206,7 @@ def detect_regime_rule_based(
     vwap: float | None = None,
     macd_histogram: float | None = None,
     volatility_on_completed_bars: bool = False,
+    volatility_normalised_by_close: bool = False,
 ) -> RegimeClassification:
     """Classify market regime using rule-based thresholds.
 
@@ -223,6 +236,9 @@ def detect_regime_rule_based(
         volatility_on_completed_bars: The last bar is today's session, still
             forming, and the volatility percentile reads the completed bars
             before it. The caller decides: only it knows the bar is forming.
+        volatility_normalised_by_close: The volatility percentile ranks the
+            ATR as a share of the close instead of the ATR in price units
+            (see "Volatility in price units or as a share of price" above).
 
     Returns:
         ``RegimeClassification`` with regime, confidence, and diagnostics.
@@ -242,8 +258,15 @@ def detect_regime_rule_based(
     vol_series = (
         atr_series.iloc[:-1] if volatility_on_completed_bars and len(atr_series) > 1 else atr_series
     )
+    vol_basis = "ATR"
+    if volatility_normalised_by_close:
+        # Each day's ATR over that day's close: the range as a share of price.
+        closes = close.reindex(vol_series.index)
+        vol_series = (vol_series / closes.where(closes > 0)).dropna()
     current_atr = float(vol_series.iloc[-1]) if not vol_series.empty else 0.0
     atr_pct = atr_percentile(current_atr, vol_series, lookback=60)
+    if volatility_normalised_by_close:
+        vol_basis = f"ATR {current_atr * 100:.1f}% of price,"
 
     # Compute ADX (simplified directional index)
     adx_value = _compute_adx_simplified(high, low, close, period=14)
@@ -296,7 +319,7 @@ def detect_regime_rule_based(
                     regime=MarketRegime.TRENDING_BULL,
                     confidence=confidence,
                     reasoning=(
-                        f"High vol (ATR {atr_pct:.0f}%pctile) WITH directional trend "
+                        f"High vol ({vol_basis} {atr_pct:.0f}%pctile) WITH directional trend "
                         f"(ADX {adx_value:.1f}, slope {trend_slope:+.2f}, "
                         f"{basis}). "
                         f"Volatile bullish trend{'(slope confirms)' if slope_confirms else '(pullback)'} — using trend-following weights."
@@ -310,7 +333,7 @@ def detect_regime_rule_based(
                     regime=MarketRegime.TRENDING_BEAR,
                     confidence=confidence,
                     reasoning=(
-                        f"High vol (ATR {atr_pct:.0f}%pctile) WITH directional trend "
+                        f"High vol ({vol_basis} {atr_pct:.0f}%pctile) WITH directional trend "
                         f"(ADX {adx_value:.1f}, slope {trend_slope:+.2f}, "
                         f"{basis}). "
                         f"Volatile bearish trend{'(slope confirms)' if slope_confirms else '(bounce)'} — using trend-following weights."
@@ -325,7 +348,8 @@ def detect_regime_rule_based(
             regime=MarketRegime.HIGH_VOLATILITY,
             confidence=min(0.9, atr_pct / 100),
             reasoning=(
-                f"ATR percentile {atr_pct:.0f}% exceeds threshold {volatility_high_pct}%, "
+                f"{vol_basis} percentile {atr_pct:.0f}% exceeds threshold "
+                f"{volatility_high_pct}%, "
                 f"no directional conviction (ADX {adx_value:.1f}, slope {trend_slope:+.2f}). "
                 f"Directionless high volatility."
             ),

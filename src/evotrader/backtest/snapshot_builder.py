@@ -51,8 +51,12 @@ class SnapshotBuilder:
         ticker: str,
         recent_candles_lookback: int = 20,
         daily_candles_lookback: int = 90,
+        regime_volatility_normalised_by_close: bool = False,
     ) -> None:
         self.ticker = ticker
+        # The regime's volatility test ranks the ATR as a share of price (an
+        # algorithm version's ``composite.regime_volatility_normalised_by_close``).
+        self.regime_volatility_normalised_by_close = regime_volatility_normalised_by_close
         self.recent_candles_lookback = recent_candles_lookback
         self.daily_candles_lookback = daily_candles_lookback
         self.df_intraday = df_intraday.copy()
@@ -253,6 +257,7 @@ class SnapshotBuilder:
                         daily_change_pct=daily_change_pct,
                         vwap=session_vwap,
                         macd_histogram=indicators.macd_histogram,
+                        volatility_normalised_by_close=(self.regime_volatility_normalised_by_close),
                     )
                 else:
                     regime_res = RegimeClassification(

@@ -173,6 +173,7 @@ def compute_indicators(
     ohlcv_json: str,
     forming_last_bar: bool = False,
     regime_volatility_on_completed_bars: bool = False,
+    regime_volatility_normalised_by_close: bool = False,
 ) -> dict:
     """Compute all technical indicators from OHLCV price data.
 
@@ -193,6 +194,9 @@ def compute_indicators(
         regime_volatility_on_completed_bars: With a forming last bar, the
             regime's volatility test reads the completed bars (an algorithm
             version's ``composite.regime_volatility_on_completed_bars``).
+        regime_volatility_normalised_by_close: The regime's volatility test
+            ranks the ATR as a share of price, not in price units (an algorithm
+            version's ``composite.regime_volatility_normalised_by_close``).
     """
     import pandas as pd
 
@@ -233,6 +237,7 @@ def compute_indicators(
         low,
         volume,
         volatility_on_completed_bars=forming_last_bar and regime_volatility_on_completed_bars,
+        volatility_normalised_by_close=regime_volatility_normalised_by_close,
     )
 
     # Extract latest values
@@ -1232,6 +1237,11 @@ def _regime_volatility_on_completed_bars() -> bool:
     return _composite_setting("regime_volatility_on_completed_bars")
 
 
+def _regime_volatility_normalised_by_close() -> bool:
+    """Whether the active algorithm version ranks the regime's volatility as a share of price."""
+    return _composite_setting("regime_volatility_normalised_by_close")
+
+
 async def gather_market_data(ticker: str) -> dict:
     """Fetch market data, compute indicators, and run the composite algo.
 
@@ -1306,11 +1316,13 @@ async def gather_market_data(ticker: str) -> dict:
     # ── 3. Compute indicators ──────────────────────────────────
     indicators: dict = {}
     completed_bar_volatility = _regime_volatility_on_completed_bars()
+    normalised_volatility = _regime_volatility_normalised_by_close()
     if candles:
         indicators = compute_indicators(
             json.dumps(candles),
             forming_last_bar=daily_bar_mode == "forming_bar_appended",
             regime_volatility_on_completed_bars=completed_bar_volatility,
+            regime_volatility_normalised_by_close=normalised_volatility,
         )
         if "error" in indicators:
             errors.append(f"Indicator computation failed: {indicators['error']}")
@@ -1493,6 +1505,7 @@ async def gather_market_data(ticker: str) -> dict:
             macd_histogram=float(indicators["macd_histogram"]),
             volatility_on_completed_bars=completed_bar_volatility
             and indicators.get("daily_bar_mode") == "forming_bar_appended",
+            volatility_normalised_by_close=normalised_volatility,
         )
         if re_regime.regime.value != "range_bound":
             regime_type = re_regime.regime.value

@@ -97,10 +97,32 @@ def risk_for(
     return RiskParams.from_sources(params.get("backtest", {}), overrides)
 
 
-def build_snapshots(df_intraday: Any, df_daily: Any, ticker: str) -> list[MarketSnapshot]:
-    """Materialize the snapshot stream once so many runs can share it."""
-    builder = SnapshotBuilder(df_intraday=df_intraday, df_daily=df_daily, ticker=ticker)
+def build_snapshots(
+    df_intraday: Any,
+    df_daily: Any,
+    ticker: str,
+    regime_volatility_normalised_by_close: bool = False,
+) -> list[MarketSnapshot]:
+    """Materialize the snapshot stream once so many runs can share it.
+
+    The regime is part of a snapshot, so a version that classifies it
+    differently (``regime_volatility_normalised_by_close``) needs its own stream.
+    """
+    builder = SnapshotBuilder(
+        df_intraday=df_intraday,
+        df_daily=df_daily,
+        ticker=ticker,
+        regime_volatility_normalised_by_close=regime_volatility_normalised_by_close,
+    )
     return list(builder.iter_snapshots())
+
+
+def normalises_regime_volatility(version: str, algorithms_dir: Path | None = None) -> bool:
+    """Whether ``version`` ranks the regime's volatility as a share of price."""
+    algorithms_dir = algorithms_dir or paths.data_dir() / "algorithms"
+    config_file = algorithms_dir / version / "config.yaml"
+    params = yaml.safe_load(config_file.read_text()) or {} if config_file.is_file() else {}
+    return bool((params.get("composite") or {}).get("regime_volatility_normalised_by_close"))
 
 
 def benchmark_metrics(snapshots: list[MarketSnapshot], exposure: float) -> dict[str, float]:
@@ -752,6 +774,20 @@ def main() -> None:
     logger.info("Building snapshots for %s...", ticker)
     snapshots = build_snapshots(df_intraday, df_daily, ticker=ticker)
     logger.info("Built %d snapshots.", len(snapshots))
+    # One stream per regime basis: most versions share the first.
+    streams: dict[bool, list[MarketSnapshot]] = {False: snapshots}
+
+    def snapshots_for(v: str) -> list[MarketSnapshot]:
+        normalised = normalises_regime_volatility(v)
+        if normalised not in streams:
+            logger.info("Building snapshots for %s (regime volatility as a share of price)...", v)
+            streams[normalised] = build_snapshots(
+                df_intraday,
+                df_daily,
+                ticker=ticker,
+                regime_volatility_normalised_by_close=normalised,
+            )
+        return streams[normalised]
 
     split = None
     if args.validate_split:
@@ -761,6 +797,7 @@ def main() -> None:
     def run_and_check(v: str, n_variants: int) -> dict[str, Any]:
         """Backtest ``v``; with --validate, also judge it and keep the verdict."""
         risk = risk_for(v, overrides)
+        snapshots = snapshots_for(v)
         metrics, signals, engine = simulate_version(v, snapshots, risk=risk, ticker=ticker)
         if args.validate:
             logger.info("Validating %s (%d placebo replays)...", v, args.placebos)
@@ -823,7 +860,7 @@ def main() -> None:
     elif args.walk_forward:
         v = args.version
         risk = risk_for(v, overrides)
-        folds = walk_forward(v, snapshots, args.walk_forward, risk)
+        folds = walk_forward(v, snapshots_for(v), args.walk_forward, risk)
         table_md = format_walk_forward_table(folds)
         print("\n" + "=" * 80)
         print(f"WALK-FORWARD: {v} over {args.walk_forward} folds")
