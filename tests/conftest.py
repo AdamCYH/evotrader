@@ -79,6 +79,16 @@ def _practice_broker_is_not_left_bound() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_broker_value_from_another_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tools module remembers the broker's last account value, for when the
+    broker cannot be asked. A value a previous test's broker gave is not this
+    test's: every test starts with none."""
+    from evotrader.agents import tools
+
+    monkeypatch.setattr(tools, "_last_broker_value", None)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_holdings_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never ask Yahoo Finance what a fund holds.
 

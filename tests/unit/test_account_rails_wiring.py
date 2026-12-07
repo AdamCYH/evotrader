@@ -125,9 +125,83 @@ class TestThePositionsReport:
         out = await tools.get_open_positions()
         rails = out["account_rails"]
         assert rails["account_value"] == NOW_VALUE and rails["peak_value"] == PEAK
-        assert rails["value_source"] == "recorded", "the positions tool never asks the broker"
         assert rails["drawdown_halt"] is True and rails["entries_blocked"] is True
         assert rails["weekly_loss_limit_usd"] == pytest.approx(0.15 * NOW_VALUE)
+
+    async def test_the_standing_is_measured_on_the_brokers_value(self, deep_drawdown) -> None:
+        """The agents size on the room to the drawdown halt. Peak 6,000, limit
+        25%: the floor is 4,500. The metrics job recorded 4,600 at the last
+        close and the broker says 4,650 now: the room is 150, not 100."""
+        tools._metrics.get_latest_metrics.return_value = [
+            SimpleNamespace(portfolio_value=4600.0, date="2026-03-02")
+        ]
+        deep_drawdown.setattr(tools, "_call_mcp_tool", _portfolio_mcp(4650.0))
+        rails = (await tools.get_open_positions())["account_rails"]
+        assert rails["value_source"] == "broker" and rails["account_value"] == 4650.0
+        assert rails["value_as_of"], "when the value was measured"
+        assert rails["drawdown_floor_usd"] == pytest.approx(4500.0)
+        assert rails["drawdown_headroom_usd"] == pytest.approx(150.0)
+        assert rails["drawdown_pct"] == pytest.approx(22.5)
+
+    async def test_with_the_broker_down_the_daily_value_is_named_as_such(
+        self, deep_drawdown
+    ) -> None:
+        tools._metrics.get_latest_metrics.return_value = [
+            SimpleNamespace(portfolio_value=4600.0, date="2026-03-02")
+        ]
+        deep_drawdown.setattr(tools, "_call_mcp_tool", _portfolio_mcp(None))
+        rails = (await tools.get_open_positions())["account_rails"]
+        assert rails["value_source"] == "recorded" and rails["value_as_of"] == "2026-03-02"
+        assert rails["drawdown_headroom_usd"] == pytest.approx(100.0)
+
+    async def test_a_broker_that_just_answered_beats_the_daily_value(self, deep_drawdown) -> None:
+        """The broker answered earlier in this process and cannot be asked now:
+        its last answer is hours fresher than the metrics job's daily row."""
+        tools._metrics.get_latest_metrics.return_value = [
+            SimpleNamespace(portfolio_value=4600.0, date="2026-03-02")
+        ]
+        deep_drawdown.setattr(tools, "_call_mcp_tool", _portfolio_mcp(4650.0))
+        assert (await tools._agentic_portfolio())["total_value"] == 4650.0
+        deep_drawdown.setattr(tools, "_call_mcp_tool", _portfolio_mcp(None))
+        rails = (await tools.get_open_positions())["account_rails"]
+        assert rails["value_source"] == "broker_earlier" and rails["account_value"] == 4650.0
+
+    async def test_an_old_broker_answer_is_not_used(self, deep_drawdown) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        tools._metrics.get_latest_metrics.return_value = [
+            SimpleNamespace(portfolio_value=4600.0, date="2026-03-02")
+        ]
+        deep_drawdown.setattr(
+            tools, "_last_broker_value", (4650.0, datetime.now(UTC) - timedelta(hours=3))
+        )
+        deep_drawdown.setattr(tools, "_call_mcp_tool", _portfolio_mcp(None))
+        rails = (await tools.get_open_positions())["account_rails"]
+        assert rails["value_source"] == "recorded"
+
+    async def test_a_slow_broker_does_not_hold_the_report(self, deep_drawdown) -> None:
+        """The broker takes longer than the report waits: the report goes out on
+        the daily value and says the broker did not answer in time."""
+        import asyncio
+
+        tools._metrics.get_latest_metrics.return_value = [
+            SimpleNamespace(portfolio_value=4600.0, date="2026-03-02")
+        ]
+        answer = _portfolio_mcp(4650.0)
+        release = asyncio.Event()
+
+        async def slow(tool_name, arguments):
+            if tool_name == "get_portfolio":
+                await release.wait()
+            return await answer(tool_name, arguments)
+
+        deep_drawdown.setattr(tools, "_call_mcp_tool", slow)
+        deep_drawdown.setattr(tools, "_RAILS_BROKER_TIMEOUT_S", 0.05)
+        out = await tools.get_open_positions()
+        release.set()
+        await asyncio.sleep(0)
+        rails = out["account_rails"]
+        assert rails["value_source"] == "recorded" and rails["account_value"] == 4600.0
 
 
 class TestTheOrderGate:

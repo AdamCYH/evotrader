@@ -118,6 +118,29 @@ class TestTheOneVerdict:
         assert report["weekly_loss_limit_usd"] == pytest.approx(750.0)
         assert report["entries_blocked"] is False
 
+    def test_the_report_gives_the_drawdown_limit_in_dollars(self) -> None:
+        """Peak 6,000 with a 25% limit: entries halt under 4,500, and an account
+        at 5,000 stands 500 above it. No agent works that out by hand."""
+        state = _state(value_as_of="2026-03-02T15:30:00+00:00")
+        report = evaluate_account_rails(state, _constitution(), is_exit=False, now=NOW).report
+        assert report["drawdown_floor_usd"] == pytest.approx(4500.0)
+        assert report["drawdown_headroom_usd"] == pytest.approx(500.0)
+        assert report["value_as_of"] == "2026-03-02T15:30:00+00:00"
+
+    def test_under_the_floor_the_room_is_zero_not_negative(self) -> None:
+        report = evaluate_account_rails(
+            _state(account_value=4400.0), _constitution(), is_exit=False, now=NOW
+        ).report
+        assert report["drawdown_halt"] is True
+        assert report["drawdown_headroom_usd"] == 0.0
+
+    def test_with_no_peak_the_dollar_figures_are_unknown(self) -> None:
+        report = evaluate_account_rails(
+            _state(peak_value=None), _constitution(), is_exit=False, now=NOW
+        ).report
+        assert report["drawdown_floor_usd"] is None
+        assert report["drawdown_headroom_usd"] is None
+
     def test_every_rail_can_speak_at_once(self) -> None:
         state = _state(
             account_value=4400.0,

@@ -532,6 +532,20 @@ folder layout; each entry says what you need to do.
 
 ### Fixed
 
+- **The positions report measured the account's limits on a day-old account
+  value.** `get_open_positions` shows `account_rails` every cycle, and the
+  agents size on its room to the drawdown halt. The block was measured on the
+  metrics job's last daily value, not on the account now, so it disagreed with
+  the pre-order gate (which asks the broker) by a session's profit or loss:
+  near the limit that is the difference between an add and no add, in either
+  direction. The report now asks the broker, waiting at most 5 seconds. When
+  the broker cannot be asked it uses the broker's last answer to this process
+  if that is under two hours old (`value_source: broker_earlier`), and the
+  daily value only after that (`recorded`). New fields say what the agents
+  used to work out by hand: `value_as_of` (when the value was measured),
+  `drawdown_floor_usd` (the account value under which new entries halt) and
+  `drawdown_headroom_usd` (the room above it, never below 0). The limits
+  themselves are unchanged. One more broker request per positions report.
 - **The hosted agents ran older Claude models than their settings implied.**
   The strategy and evolution agents run through `claude-agent-sdk`, which
   starts the Claude Code bundled inside it, not the `claude` you installed, and

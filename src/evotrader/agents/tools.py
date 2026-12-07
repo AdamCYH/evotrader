@@ -48,6 +48,12 @@ OPTION_ID_TO_TICKER: dict[str, str] = {}
 # when multiple agents call it within the same trading cycle.
 _open_positions_cache: dict | None = None
 _open_positions_cache_ts: float = 0.0
+#: The broker's last account value and when it answered. The account limits
+#: fall back to it, while it is recent, when the broker cannot be asked.
+_last_broker_value: tuple[float, datetime] | None = None
+_BROKER_VALUE_MAX_AGE = timedelta(hours=2)
+#: How long the positions report waits for the broker's account value.
+_RAILS_BROKER_TIMEOUT_S = 5.0
 _OPEN_POSITIONS_TTL: float = 30.0  # seconds
 
 # Top QQQ constituents whose earnings events trigger the event window.
@@ -766,10 +772,14 @@ async def _agentic_portfolio() -> dict | None:
         return None
     data = raw.get("data", {})
     bp_raw = data.get("buying_power", 0.0)
+    total_value = float(data.get("total_value", 0.0))
+    if total_value > 0:
+        global _last_broker_value
+        _last_broker_value = (total_value, datetime.now(UTC))
     return {
         "account_number": account,
         "cash_balance": float(data.get("cash", 0.0)),
-        "total_value": float(data.get("total_value", 0.0)),
+        "total_value": total_value,
         "buying_power": float(
             bp_raw.get("buying_power", 0.0) if isinstance(bp_raw, dict) else bp_raw
         ),
@@ -2900,17 +2910,27 @@ def _daily_loss_verdict(
     return daily_loss_verdict(today_pnl, account_value, max_daily_loss_pct, is_exit=is_exit)
 
 
-async def _recorded_account_value() -> float | None:
-    """Last account value the metrics job recorded — used when the broker cannot
-    be asked, so a broker outage does not switch the daily-loss limit off."""
+async def _recorded_account() -> tuple[float | None, str | None]:
+    """Last account value the metrics job recorded, and the day it is for.
+
+    Used when the broker cannot be asked, so a broker outage does not switch
+    the daily-loss limit off. It is a DAILY value: up to a session old.
+    """
     if _metrics is None:
-        return None
+        return None, None
     try:
         latest = await _metrics.get_latest_metrics(days=1)
-        return float(latest[-1].portfolio_value) if latest else None
+        if not latest:
+            return None, None
+        day = getattr(latest[-1], "date", None)
+        return float(latest[-1].portfolio_value), str(day) if day else None
     except Exception as e:
         logger.warning("Recorded account value unavailable: %s", e)
-        return None
+        return None, None
+
+
+async def _recorded_account_value() -> float | None:
+    return (await _recorded_account())[0]
 
 
 async def account_rails_state(portfolio: dict | None = None, *, ask_broker: bool = True) -> Any:
@@ -2918,29 +2938,37 @@ async def account_rails_state(portfolio: dict | None = None, *, ask_broker: bool
 
     The broker's account value when it can be asked (``portfolio`` is a result of
     ``_agentic_portfolio`` a caller already has; ``ask_broker=False`` skips the
-    call, for a report that must not cost a broker round trip), else the metrics
-    job's last recorded value; the recorded peak, raised to today's value if that
-    is higher; closed-trade P&L today and over the trailing week; the loss streak
-    and today's order count from the journal. Never raises: what cannot be read
-    is left unknown and named in ``gaps``.
+    call). When it cannot: the broker's last answer to this process while that
+    is recent (``broker_earlier``), else the metrics job's last DAILY value
+    (``recorded``), with ``value_as_of`` saying how old the figure is. Then the
+    recorded peak, raised to today's value if that is higher; closed-trade P&L
+    today and over the trailing week; the loss streak and today's order count
+    from the journal. Never raises: what cannot be read is left unknown and
+    named in ``gaps``.
     """
     from evotrader.callbacks.account_rails import AccountState
 
     gaps: list[str] = []
     value: float | None = None
     source = "unavailable"
+    as_of: str | None = None
     try:
         if portfolio is None and ask_broker:
             portfolio = await _agentic_portfolio()
         if portfolio and portfolio.get("total_value"):
             value = float(portfolio["total_value"])
             source = "broker"
+            as_of = datetime.now(UTC).isoformat(timespec="seconds")
     except Exception as e:
         gaps.append(f"Broker account value unavailable: {e}")
+    if value is None and _last_broker_value is not None:
+        earlier, at = _last_broker_value
+        if datetime.now(UTC) - at <= _BROKER_VALUE_MAX_AGE:
+            value, source, as_of = earlier, "broker_earlier", at.isoformat(timespec="seconds")
     if value is None:
-        recorded = await _recorded_account_value()
+        recorded, day = await _recorded_account()
         if recorded:
-            value, source = recorded, "recorded"
+            value, source, as_of = recorded, "recorded", day
 
     peak: float | None = None
     if _metrics is not None:
@@ -2983,6 +3011,7 @@ async def account_rails_state(portfolio: dict | None = None, *, ask_broker: bool
     return AccountState(
         account_value=value,
         value_source=source,
+        value_as_of=as_of,
         peak_value=peak,
         today_pnl=today_pnl,
         week_pnl=week_pnl,
@@ -4360,6 +4389,49 @@ async def _add_last_protective_cancel(coverage: dict[str, dict]) -> None:
         }
 
 
+async def _answer_within(request: Any, seconds: float) -> tuple[bool, Any]:
+    """``(answered, result)`` for the awaitable *request*, waiting at most *seconds*.
+
+    A request still running at the deadline is left to finish, not cancelled:
+    a broker call cancelled mid-request can take its session with it.
+    """
+    task = asyncio.ensure_future(request)
+    done, _ = await asyncio.wait({task}, timeout=seconds)
+    if done:
+        return True, task.result()
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return False, None
+
+
+async def _rails_state_for_report() -> Any:
+    """The account limits' state for the positions report, on the broker's value.
+
+    The broker gets ``_RAILS_BROKER_TIMEOUT_S`` to answer. Past that the report
+    goes out on the fallback value (named in ``value_source``) and says so.
+    """
+    answered, state = await _answer_within(
+        account_rails_state(ask_broker=True), _RAILS_BROKER_TIMEOUT_S
+    )
+    if answered:
+        return state
+    logger.warning(
+        "account rails: the broker did not return the account value within %.0f s; "
+        "the report uses the fallback value",
+        _RAILS_BROKER_TIMEOUT_S,
+    )
+    state = await account_rails_state(ask_broker=False)
+    from dataclasses import replace
+
+    return replace(
+        state,
+        gaps=(
+            *state.gaps,
+            f"Broker account value not returned within {_RAILS_BROKER_TIMEOUT_S:.0f} s: "
+            f"measured on the {state.value_source} value.",
+        ),
+    )
+
+
 async def get_open_positions() -> dict:
     """Get currently open positions and pending orders from the trade journal.
 
@@ -4391,6 +4463,13 @@ async def get_open_positions() -> dict:
     hours): ``verdict``, the ``trade`` it checked, the check's ``violations``
     and the report's ``reasons``. REJECTED means nothing was sent to the
     broker: resubmit with the named change rather than the same order.
+
+    ``account_rails`` is the account against the constitution's limits,
+    measured on the broker's account value (``value_source``, ``value_as_of``;
+    ``recorded`` means the last daily value was used because the broker did
+    not answer). ``drawdown_floor_usd`` is the account value under which new
+    entries halt and ``drawdown_headroom_usd`` the room above it: quote those
+    instead of working them out.
 
     Uses a short TTL cache (30s) to avoid redundant queries within the same
     trading cycle when multiple agents call this tool in quick succession.
@@ -4440,14 +4519,15 @@ async def get_open_positions() -> dict:
     # The account against the constitution's limits (daily and weekly loss,
     # drawdown from the peak, loss streak, order count): what a NEW entry would
     # meet right now. Shown every cycle so a halt is read before an order is
-    # proposed, not discovered when the gate refuses it. Read from the journal
-    # and the metrics job's last recorded account value: this tool never asked
-    # the broker, and the gate re-measures with the broker's value anyway.
+    # proposed, not discovered when the gate refuses it. Measured on the
+    # broker's account value, the value the gate uses: the agents size on this
+    # block's room to the drawdown halt, and the metrics job's daily value,
+    # which it used to show, is up to a session old.
     if _config is not None and getattr(_config, "constitution", None) is not None:
         try:
             from evotrader.callbacks.account_rails import evaluate_account_rails
 
-            rails_state = await account_rails_state(ask_broker=False)
+            rails_state = await _rails_state_for_report()
             result["account_rails"] = evaluate_account_rails(
                 rails_state, _config.constitution, is_exit=False
             ).report

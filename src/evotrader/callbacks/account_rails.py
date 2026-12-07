@@ -41,9 +41,13 @@ class AccountState:
     """What the rails are measured against, gathered once per check."""
 
     account_value: float | None = None
-    #: "broker" (asked this moment), "recorded" (the metrics job's last value,
-    #: used when the broker cannot be asked) or "unavailable".
+    #: "broker" (asked this moment), "broker_earlier" (the broker's last answer
+    #: to this process, used when it cannot be asked now), "recorded" (the
+    #: metrics job's last daily value, the last resort) or "unavailable".
     value_source: str = "unavailable"
+    #: When ``account_value`` was measured, as an ISO string: this moment for a
+    #: broker value, the earlier answer's time, or the metrics row's date.
+    value_as_of: str | None = None
     #: The highest account value on record, including today's.
     peak_value: float | None = None
     #: Realised P&L of closed trades today, and over the trailing seven days.
@@ -259,14 +263,22 @@ def evaluate_account_rails(
     verdict.warnings.extend(state.gaps)
 
     value = state.account_value
+    # The drawdown limit in dollars: the value under which new entries halt,
+    # and how far above it the account stands. The agents size on that room,
+    # and used to work it out by hand from the percentages every cycle.
+    floor = state.peak_value * (1.0 - limits.max_drawdown_pct) if state.peak_value else None
+    headroom = max(0.0, value - floor) if value and floor is not None else None
     verdict.report = {
         "account_value": round(value, 2) if value else None,
         "value_source": state.value_source,
+        "value_as_of": state.value_as_of,
         "peak_value": round(state.peak_value, 2) if state.peak_value else None,
         "drawdown_pct": (
             round(state.drawdown_pct * 100, 2) if state.drawdown_pct is not None else None
         ),
         "max_drawdown_pct": round(limits.max_drawdown_pct * 100, 2),
+        "drawdown_floor_usd": round(floor, 2) if floor is not None else None,
+        "drawdown_headroom_usd": round(headroom, 2) if headroom is not None else None,
         "drawdown_halt": (
             state.drawdown_pct is not None and state.drawdown_pct >= limits.max_drawdown_pct
         ),
