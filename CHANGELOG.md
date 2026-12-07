@@ -38,6 +38,24 @@ folder layout; each entry says what you need to do.
 
 ### Added — in what the agents read
 
+- **The journal's share count is checked against the broker's positions.**
+  The positions the agents read come from the journal, and the journal learns
+  of a fill when a reconcile reads the broker's order list. An order that
+  filled seconds before a cycle started can still be listed there as working:
+  a stop that fills on the opening print is the usual case. The cycle then
+  read shares that were gone under a stop that had already fired, and nothing
+  in the report said so. `get_open_positions` and `gather_market_data` now
+  carry `book_check`, which sets the journal's shares beside the broker's
+  equity positions. When they differ the orders are reconciled once more and
+  both sides are read again, before the report is built. `status` is `match`;
+  `match_after_reconcile` (a fill was found and recorded: the report is the
+  book after it, and anything read earlier in the cycle is out of date);
+  `mismatch` (they still differ: `by_ticker` gives both counts, the broker's
+  is the book, and `likely_filled_orders` names a resting exit order of
+  exactly the missing size); or `unavailable` (the broker's positions could
+  not be read within 5 seconds). Shares only; option lots are not compared.
+  One more broker request per positions report and per market-data read, and
+  at most one extra reconcile every 45 seconds while a difference stands.
 - **Who cancelled an order.** Every cancelled gtc order was journaled "gtc
   order cancelled at the broker", whether the executor had cancelled it to
   resize or nothing in the app had touched it, so neither the strategy agent

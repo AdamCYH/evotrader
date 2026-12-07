@@ -54,6 +54,12 @@ _last_broker_value: tuple[float, datetime] | None = None
 _BROKER_VALUE_MAX_AGE = timedelta(hours=2)
 #: How long the positions report waits for the broker's account value.
 _RAILS_BROKER_TIMEOUT_S = 5.0
+#: How long a report waits for the broker's positions (tools/book_check.py).
+_BOOK_CHECK_TIMEOUT_S = 5.0
+#: A difference a reconcile did not clear is not reconciled again sooner than
+#: this: the reports of one cycle then share the one extra pass.
+_BOOK_CHECK_RECONCILE_EVERY_S = 45.0
+_book_check_reconciled_at: float = float("-inf")
 _OPEN_POSITIONS_TTL: float = 30.0  # seconds
 
 # Top QQQ constituents whose earnings events trigger the event window.
@@ -1575,6 +1581,13 @@ async def gather_market_data(ticker: str) -> dict:
     except Exception as e:
         errors.append(f"Failed to fetch portfolio state: {e}")
 
+    # ── 6a. Is the journal's book the broker's? ────────────────
+    # The steps above take a while. An order that filled just before the
+    # cycle started, and that the cycle-start reconcile still read as working,
+    # is usually reported as filled by now: check again before the book below
+    # is read (tools/book_check.py).
+    book_check = await _book_check()
+
     # ── 6b. Fetch open positions with live marks ───────────────
     # The strategy agent needs visibility into currently-held positions
     # (and their live P&L) every cycle to make stop-loss / take-profit
@@ -1770,6 +1783,10 @@ async def gather_market_data(ticker: str) -> dict:
         ),
         "algo_signal": algo_result,
         "portfolio_state": portfolio_state,
+        # The journal's shares against the broker's positions, read after the
+        # steps above (see get_open_positions): anything but "match" means
+        # positions read earlier in this cycle may be out of date.
+        "book_check": book_check,
         "open_positions": open_positions if open_positions else None,
         # Shares held vs shares under a resting stop (see get_open_positions).
         "protective_coverage": protective_coverage,
@@ -4403,6 +4420,82 @@ async def _answer_within(request: Any, seconds: float) -> tuple[bool, Any]:
     return False, None
 
 
+async def _broker_share_counts() -> dict[str, float] | None:
+    """Shares per symbol the broker holds in the agentic account; None when it did not say."""
+    from evotrader.tools.book_check import broker_shares
+
+    account = await _agentic_account_number()
+    if not account:
+        return None
+    raw = await _call_mcp_tool("get_equity_positions", {"account_number": account})
+    positions = (raw.get("data") or {}).get("positions") if isinstance(raw, dict) else None
+    return broker_shares(positions) if isinstance(positions, list) else None
+
+
+async def _book_check() -> dict:
+    """The journal's shares against the broker's, reconciled once more when they differ.
+
+    Returns the ``book_check`` block (tools/book_check.py). When the two counts
+    differ, the orders are reconciled again and both sides are read again, so a
+    fill the cycle-start reconcile missed is in the journal before the caller
+    reads it. What a second pass cannot clear is reported as a mismatch. Never
+    raises: a check that cannot run says ``unavailable``.
+    """
+    from evotrader.tools import book_check as bc
+
+    global _book_check_reconciled_at
+    checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+    unavailable = bc.report(before=None, after=None, reconciled_again=False, checked_at=checked_at)
+    if _journal is None:
+        return unavailable
+    try:
+        answered, broker = await _answer_within(_broker_share_counts(), _BOOK_CHECK_TIMEOUT_S)
+        if not answered or broker is None:
+            return unavailable
+        before = bc.differences(bc.journal_shares(await _journal.get_open_trades()), broker)
+        after, again = before, False
+        if before and time.monotonic() - _book_check_reconciled_at >= _BOOK_CHECK_RECONCILE_EVERY_S:
+            _book_check_reconciled_at = time.monotonic()
+            again = True
+            logger.warning(
+                "[BOOK] The journal's shares differ from the broker's (%s): reconciling again",
+                "; ".join(
+                    f"{t} journal {d['journal_shares']:g} / broker {d['broker_shares']:g}"
+                    for t, d in before.items()
+                ),
+            )
+            try:
+                if _sim_proxy is not None:
+                    await check_and_journal_pending_fills()
+                else:
+                    await reconcile_pending_orders()
+            except Exception as e:
+                logger.warning("[BOOK] The second reconcile failed: %s", e)
+            # Both sides again: one broker answer is not taken as the book.
+            answered, second = await _answer_within(_broker_share_counts(), _BOOK_CHECK_TIMEOUT_S)
+            if answered and second is not None:
+                broker = second
+            after = bc.differences(bc.journal_shares(await _journal.get_open_trades()), broker)
+        resting = (
+            [_pending_order_view(row) for row in await _journal.get_pending_orders()]
+            if after
+            else []
+        )
+        block = bc.report(
+            before=before,
+            after=after,
+            reconciled_again=again,
+            resting=resting,
+            checked_at=checked_at,
+        )
+        if before:
+            logger.warning("[BOOK] %s: %s", block["status"], block.get("note"))
+        return block
+    except Exception as e:
+        logger.warning("[BOOK] The check against the broker's positions was skipped: %s", e)
+        return unavailable
+
+
 async def _rails_state_for_report() -> Any:
     """The account limits' state for the positions report, on the broker's value.
 
@@ -4464,6 +4557,15 @@ async def get_open_positions() -> dict:
     and the report's ``reasons``. REJECTED means nothing was sent to the
     broker: resubmit with the named change rather than the same order.
 
+    ``book_check`` sets the journal's share count beside the broker's
+    positions. ``match``: they agree. ``match_after_reconcile``: the journal
+    was behind (a fill it had not recorded), the orders were reconciled again
+    and this report is the book after it; anything read earlier in the cycle
+    is out of date. ``mismatch``: they still differ: the broker's count
+    (``by_ticker``) is the book, the lots and coverage here may describe
+    shares already sold, and ``likely_filled_orders`` names the resting order
+    of that size. ``unavailable``: the broker's positions could not be read.
+
     ``account_rails`` is the account against the constitution's limits,
     measured on the broker's account value (``value_source``, ``value_as_of``;
     ``recorded`` means the last daily value was used because the broker did
@@ -4483,6 +4585,10 @@ async def get_open_positions() -> dict:
     if _open_positions_cache is not None and (now - _open_positions_cache_ts) < _OPEN_POSITIONS_TTL:
         return _open_positions_cache
 
+    # First, so a fill the last reconcile missed is in the journal before the
+    # lots, the orders and the coverage below are read from it.
+    book_check = await _book_check()
+
     positions = await _journal.get_open_trades()
 
     # Include pending orders so the agent has visibility into outstanding
@@ -4498,6 +4604,7 @@ async def get_open_positions() -> dict:
         "count": len(positions),
         "pending_orders": pending_orders,
         "pending_count": len(pending_orders),
+        "book_check": book_check,
     }
     # Computed, not inferred: shares held against shares a resting stop would
     # sell. An add can fill while the stop stays at the earlier size, and the
