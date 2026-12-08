@@ -16,7 +16,7 @@ either 1% or 100% — both humans and LLM agents found that confusing.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum, StrEnum
 from typing import Any, Self
 
@@ -79,6 +79,15 @@ class RiskLimits(BaseModel):
         le=100.0,
         description="Full stop if drawdown from peak exceeds this % (e.g. 10 = 10%).",
     )
+    drawdown_measured_from: str | None = Field(
+        None,
+        description=(
+            "Measure the drawdown from the highest account value recorded on or after "
+            "this date (YYYY-MM-DD). Unset: from the first record. Setting it starts a "
+            "new run: the limit keeps its percentage and trails the peaks made from "
+            "then on, instead of a peak the account may never see again."
+        ),
+    )
     require_stop_loss: bool = Field(
         True,
         description="Every position must have a stop-loss order.",
@@ -94,6 +103,27 @@ class RiskLimits(BaseModel):
         ge=0.0,
         description="Maximum value of a single order in USD.",
     )
+
+    @field_validator("drawdown_measured_from", mode="before")
+    @classmethod
+    def _a_calendar_date(cls, value: Any) -> str | None:
+        """Keep the date as ``YYYY-MM-DD`` text.
+
+        YAML reads an unquoted date as a date object, and the constitution is
+        written into prompts and snapshots as JSON, which has no date type.
+        """
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            value = value.date()
+        if isinstance(value, date):
+            return value.isoformat()
+        try:
+            return date.fromisoformat(str(value).strip()).isoformat()
+        except ValueError as e:
+            raise ValueError(
+                f"drawdown_measured_from must be a date written YYYY-MM-DD, got {value!r}"
+            ) from e
 
     @model_validator(mode="after")
     def _normalize_pct_fields(self) -> Self:

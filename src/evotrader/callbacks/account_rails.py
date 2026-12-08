@@ -48,8 +48,10 @@ class AccountState:
     #: When ``account_value`` was measured, as an ISO string: this moment for a
     #: broker value, the earlier answer's time, or the metrics row's date.
     value_as_of: str | None = None
-    #: The highest account value on record, including today's.
+    #: The highest account value on record, including today's; from
+    #: ``peak_since`` on when the constitution sets ``drawdown_measured_from``.
     peak_value: float | None = None
+    peak_since: str | None = None
     #: Realised P&L of closed trades today, and over the trailing seven days.
     today_pnl: float = 0.0
     week_pnl: float = 0.0
@@ -273,6 +275,8 @@ def evaluate_account_rails(
         "value_source": state.value_source,
         "value_as_of": state.value_as_of,
         "peak_value": round(state.peak_value, 2) if state.peak_value else None,
+        # The date the peak is measured from, when the constitution names one.
+        "peak_since": state.peak_since,
         "drawdown_pct": (
             round(state.drawdown_pct * 100, 2) if state.drawdown_pct is not None else None
         ),

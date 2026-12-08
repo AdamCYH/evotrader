@@ -22,6 +22,7 @@ risk_limits:
   max_daily_loss_pct: 2           # [code] past this loss in a day (closed trades), no new entries until the next session; exits stay allowed
   max_weekly_loss_pct: 5          # [code] past this loss over the trailing seven days (closed trades), no new entries; exits stay allowed
   max_drawdown_pct: 10            # [code] fall from the portfolio's recorded peak; past it, no new entries until the account recovers; exits stay allowed
+  # drawdown_measured_from: 2026-01-01   # [code] optional: measure that fall from the highest value recorded on or after this date, not from the first record
   require_stop_loss: true         # [agent] every share position carries a resting stop order
   max_stop_loss_pct: 5            # [agent] widest stop, % from entry; keep it wider than 1.5 × ATR of the instrument
   max_order_value_usd: 5000       # [code] largest single NEW order in dollars; closing or protecting what you hold is never capped; fit it to your account

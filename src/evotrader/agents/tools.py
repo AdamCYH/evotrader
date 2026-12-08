@@ -2971,7 +2971,8 @@ async def account_rails_state(portfolio: dict | None = None, *, ask_broker: bool
     call). When it cannot: the broker's last answer to this process while that
     is recent (``broker_earlier``), else the metrics job's last DAILY value
     (``recorded``), with ``value_as_of`` saying how old the figure is. Then the
-    recorded peak, raised to today's value if that is higher; closed-trade P&L
+    recorded peak (from the constitution's ``drawdown_measured_from`` on, when
+    that is set), raised to today's value if that is higher; closed-trade P&L
     today and over the trailing week; the loss streak and today's order count
     from the journal. Never raises: what cannot be read is left unknown and
     named in ``gaps``.
@@ -3001,9 +3002,11 @@ async def account_rails_state(portfolio: dict | None = None, *, ask_broker: bool
             value, source, as_of = recorded, "recorded", day
 
     peak: float | None = None
+    limits = getattr(getattr(_config, "constitution", None), "risk_limits", None)
+    peak_since = getattr(limits, "drawdown_measured_from", None) or None
     if _metrics is not None:
         try:
-            recorded_peak = await _metrics.get_peak_portfolio_value()
+            recorded_peak = await _metrics.get_peak_portfolio_value(since=peak_since)
             if isinstance(recorded_peak, (int, float)) and recorded_peak > 0:
                 peak = float(recorded_peak)
         except Exception as e:
@@ -3043,6 +3046,7 @@ async def account_rails_state(portfolio: dict | None = None, *, ask_broker: bool
         value_source=source,
         value_as_of=as_of,
         peak_value=peak,
+        peak_since=peak_since,
         today_pnl=today_pnl,
         week_pnl=week_pnl,
         consecutive_losses=losses,

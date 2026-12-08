@@ -287,6 +287,21 @@ folder layout; each entry says what you need to do.
 
 ### Added — off until you switch it on
 
+- **The drawdown limit can be measured from a date you name.** The limit halts
+  new entries once the account is `max_drawdown_pct` under its highest
+  recorded value, and that peak was the highest on record since the first day.
+  A peak is never forgotten, so after a long fall the floor stays where the old
+  peak put it: an account that has come most of the way down sizes every
+  position on the few dollars left above the floor, and stays that small until
+  it climbs back, however long ago the peak was. In `constitution.yaml`,
+  `risk_limits.drawdown_measured_from: YYYY-MM-DD` starts a new run: the same
+  percentage, measured from the highest value recorded on or after that date,
+  and trailing every new high from then on. The positions report and the risk
+  check show the date as `account_rails.peak_since`. Unset, nothing changes.
+  Setting it lowers the floor, so the account can lose more before entries
+  halt: it is a decision about how much to risk, which is why it lives in the
+  constitution.
+
 - **The bitcoin channel reads spot outside the fund's hours.**
   `btc_lead_residual` reads the primary against a reference fund, whose quote
   is hours old before the open and after the close, so the channel abstained

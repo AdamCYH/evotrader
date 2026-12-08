@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from evotrader.db.connection import Database
 from evotrader.models.portfolio import DailyMetrics
@@ -128,10 +128,20 @@ class MetricsStore:
             result.reverse()
             return result
 
-    async def get_peak_portfolio_value(self) -> float:
-        """Get the all-time high portfolio value (for drawdown calculation)."""
+    async def get_peak_portfolio_value(self, since: date | str | None = None) -> float:
+        """The highest recorded portfolio value (for the drawdown calculation).
+
+        ``since`` (a date or ``YYYY-MM-DD``) counts only the days from that
+        date on; 0.0 when no day is recorded in the range.
+        """
         async with self._db.connection() as conn:
-            cursor = await conn.execute("SELECT MAX(portfolio_value) FROM daily_metrics")
+            if since:
+                cursor = await conn.execute(
+                    "SELECT MAX(portfolio_value) FROM daily_metrics WHERE date >= ?",
+                    (str(since)[:10],),
+                )
+            else:
+                cursor = await conn.execute("SELECT MAX(portfolio_value) FROM daily_metrics")
             row = await cursor.fetchone()
             if row:
                 val = next(iter(row.values()))
